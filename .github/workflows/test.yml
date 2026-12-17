@@ -11,7 +11,7 @@ permissions:
 env:
   # MDK is pre-1.0: the contract schema and the runtime still move, so the
   # checkout is pinned. Bump this deliberately, with the test suite as the gate.
-  MDK_REF: v0.8.0
+  MDK_REF: v0.15.0
 
 jobs:
   test:
@@ -23,30 +23,39 @@ jobs:
     # on a developer's machine too rather than only in CI.
 
     steps:
+      # Actions are pinned to full-length commit SHAs, not tags: the sealminer
+      # organization's allowed-actions policy requires it, and a run whose
+      # workflow names a tag fails at startup with no job ever created. The
+      # trailing comment is the tag that SHA carried when it was pinned —
+      # update both together.
       - name: Check out Worker
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: sealminer-mdk-worker
 
       - name: Check out MDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: tetherto/mdk
           ref: ${{ env.MDK_REF }}
           path: mdk
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: sealminer-mdk-worker/package-lock.json
 
-      # install-packages.sh would install the whole monorepo; only these two
-      # packages are needed to load the runtime and build protocol envelopes.
+      # install-packages.sh would install the whole monorepo; these four
+      # packages are what the suites load: the runtime, the Kernel, and the
+      # mdk + client pair the Kernel chain needs (@tetherto/mdk-gateway and
+      # @tetherto/mdk-identity are no longer covered transitively).
       - name: Install MDK runtime dependencies
         run: |
           npm install --prefix mdk/backend/core/mdk-worker
           npm install --prefix mdk/backend/core/kernel
+          npm install --prefix mdk/backend/core/mdk      # the Kernel chain (getKernel)
+          npm install --prefix mdk/backend/core/client   # the Kernel chain (SDK + HRPC)
 
       - name: Install Worker dependencies
         working-directory: sealminer-mdk-worker
@@ -99,7 +108,7 @@ jobs:
         working-directory: sealminer-mdk-worker
         env:
           MDK_WORKER_BASE: ../mdk/backend/core/mdk-worker
-        run: node ../mdk/packages/mdk-skill/src/skills/mdk-worker-plugin/scripts/worker-smoke.mjs .
+        run: node ../mdk/packages/mdk-skill/src/skills/mdk-worker/scripts/worker-smoke.mjs .
 
       # lib/ and mock/ must stay usable outside MDK: lib/ is a standalone
       # SealMiner SDK, and a mock that imports the worker's own code could

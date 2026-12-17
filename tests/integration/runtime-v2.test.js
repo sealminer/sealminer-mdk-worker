@@ -7,8 +7,14 @@
 // directory named `mdk`.
 
 const path = require('node:path')
+const crypto = require('node:crypto')
 const test = require('brittle')
 const { createServer } = require('../../mock/server')
+
+// A key nobody holds: these tests drive the runtime in-process via
+// handleRequest, which never consults the network allowlist — but v0.15.0
+// refuses start() with an empty one, so it must not be empty either.
+const TEST_CALLER_KEY = crypto.randomBytes(32).toString('hex')
 
 const MDK_REPO = process.env.MDK_REPO
   ? path.resolve(process.env.MDK_REPO)
@@ -50,7 +56,7 @@ const boot = async (t, devices) => {
   }
   t.teardown(() => { for (const mock of mocks) mock.close() })
 
-  const runtime = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-test', devices: specs })
+  const runtime = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-test', devices: specs, allowedKeys: [TEST_CALLER_KEY] })
   await runtime.start()
   t.teardown(() => runtime.stop())
 
@@ -295,7 +301,25 @@ test('audit events reach the sink for succeeded, failed and rejected outcomes', 
   const { runtime } = await boot(t, [{}])
 
   await send(runtime, 'sealminer-0', 'setTimezone', { tz: 'UTC' })
-  await send(runtime, 'sealminer-0', 'setPowerLimit', {})
+
+  // Two layers are asserted here. The runtime validates declared parameters
+  // before dispatch, so a missing required parameter surfaces as a FAILED
+  // response rather than an audit event. A value inside the declared envelope
+  // but outside the handler's exact rule is still refused by the worker's own
+  // guard and does reach the audit sink.
+  const refused = await send(runtime, 'sealminer-0', 'setPowerLimit', {})
+  t.is(refused.payload.status, 'FAILED')
+  t.ok(/ERR_PARAM_REQUIRED/.test(refused.payload.error))
+
+  // 100 sits inside the declared -1..600 envelope but outside the handler's
+  // exact -1 | 300..600 rule, so the refusal originates at the guard and
+  // reaches the sink (preheat has no firmware gate in the mock).
+  await send(runtime, 'sealminer-0', 'setPreheat', {
+    enableBootPreheat: true,
+    bootPreheatTemp: 20,
+    bootPreheatTimeout: 100,
+    enableTunePreheat: false
+  })
   await send(runtime, 'sealminer-0', 'reboot', {})
   await send(runtime, 'sealminer-0', 'reboot', {})
 
@@ -304,8 +328,19 @@ test('audit events reach the sink for succeeded, failed and rejected outcomes', 
   t.ok(outcomes.has('succeeded'))
   t.ok(outcomes.has('rejected'))
   t.ok(events.every((e) => e.event === 'physical_command' && e.deviceId === 'sealminer-0'))
-  t.ok(events.some((e) => e.errorCode === 'ERR_PARAM_REQUIRED'))
+  t.ok(events.some((e) => e.errorCode === 'ERR_PARAM_RANGE'))
   t.ok(events.some((e) => e.errorCode === 'ERR_COMMAND_COOLDOWN'))
+})
+
+test('start() refuses an empty allowlist', async (t) => {
+  const mock = createServer({ includeChips: false })
+  const address = await mock.ready
+  t.teardown(() => mock.close())
+  const runtime = new WorkerRuntimeV2(WORKER_DIR, {
+    workerId: 'sealminer-fail-closed',
+    devices: [{ deviceId: 'sealminer-0', config: { address: '127.0.0.1', port: address.port, series: 'A2' } }]
+  })
+  await t.exception(() => runtime.start(), /ERR_WORKER_ALLOWED_KEYS_REQUIRED/)
 })
 
 test('the SQLite store serves history and makes cooldowns survive a restart', async (t) => {
@@ -327,7 +362,7 @@ test('the SQLite store serves history and makes cooldowns survive a restart', as
     config: { address: '127.0.0.1', port: address.port, series: 'A2', dbPath }
   }]
 
-  const first = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-db-1', devices: specs })
+  const first = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-db-1', devices: specs, allowedKeys: [TEST_CALLER_KEY] })
   await first.start()
 
   // Each history pull samples once, so two pulls leave two rows.
@@ -348,7 +383,7 @@ test('the SQLite store serves history and makes cooldowns survive a restart', as
 
   t.ok(fs.existsSync(dbPath), 'the database file was created at the configured path')
 
-  const second = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-db-2', devices: specs })
+  const second = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-db-2', devices: specs, allowedKeys: [TEST_CALLER_KEY] })
   await second.start()
   t.teardown(() => second.stop())
 

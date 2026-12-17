@@ -20,19 +20,23 @@ device in front of you actually accepts.
 ## Requirements
 
 - Node.js 24 or newer
-- An MDK checkout containing `WorkerRuntimeV2` (see below). Verified against **v0.8.0 and v0.10.0**: the whole
-  suite below, including the Kernel chain and MDK's own smoke harness, passes unchanged on both.
+- An MDK checkout containing `WorkerRuntimeV2` (see below). Requires **v0.15.0 or later**: the contract now
+  stamps `contractVersion` 1, which older MDK schemas reject at the root (`additionalProperties: false`), and
+  the runtime is fail-closed about its caller allowlist. CI pins `MDK_REF: v0.15.0`.
 - Network access from the Worker host to the miner's port 4028
 
 ## Install
 
-`@tetherto/mdk-worker` is not published to the npm registry yet, so MDK is resolved from a checkout by path — the
-same way every in-repo MDK worker resolves it:
+`@tetherto/mdk-worker` is published to the npm registry as of v0.15.0, but the checkout stays: the suites need
+`backend/core/{mdk,kernel,client}` and the `packages/mdk-skill` smoke harness, which the runtime package alone
+does not ship. Both are resolved from a checkout by path — the same way every in-repo MDK worker resolves it:
 
 ```bash
 git clone https://github.com/tetherto/mdk.git            # keep it as a sibling directory
 npm install --prefix mdk/backend/core/mdk-worker          # the runtime's own dependencies
-npm install --prefix mdk/backend/core/kernel              # only needed for the integration tests
+npm install --prefix mdk/backend/core/kernel              # the runtime's dependencies, protocol envelopes and tests
+npm install --prefix mdk/backend/core/mdk                 # the Kernel chain (getKernel)
+npm install --prefix mdk/backend/core/client              # the Kernel chain (SDK + HRPC)
 npm install
 ```
 
@@ -52,7 +56,9 @@ const runtime = new WorkerRuntimeV2(path.resolve('/path/to/sealminer-mdk-worker'
   devices: [{
     deviceId: 'SM-A2-001',
     config: { address: '10.0.0.21', series: 'A2' }
-  }]
+  }],
+  // v0.15.0 is fail-closed: start() refuses an empty allowlist.
+  allowedKeys: ['<kernel client public key, hex>'],
 })
 
 await runtime.start()
@@ -92,7 +98,7 @@ runtime's own telemetry cadence, so `history` resolution equals that interval.
 No hardware needed, and no access to a real miner:
 
 ```bash
-git clone https://github.com/tetherto/mdk.git ../mdk     # v0.8.0 and v0.10.0 are both verified
+git clone https://github.com/tetherto/mdk.git ../mdk     # pin to v0.15.0
 for p in mdk-worker kernel mdk client; do npm install --prefix ../mdk/backend/core/$p; done
 npm install && npm run console
 ```
@@ -211,7 +217,7 @@ All the automated suites live under `tests/`, one directory per layer:
 | Layer | Where | Scale | Needs MDK |
 | --- | --- | --- | --- |
 | Unit | `tests/unit/` | 195 tests / 1051 asserts, incl. a 9-combination series × firmware matrix | no |
-| Integration | `tests/integration/` | 21 tests / 162 asserts — real `WorkerRuntimeV2` over mocks | yes |
+| Integration | `tests/integration/` | 22 tests / 165 asserts — real `WorkerRuntimeV2` over mocks | yes |
 | End-to-end | `tests/e2e/` | 13 checks — real Kernel, HRPC and client SDK | yes |
 
 `scripts/` holds tools rather than tests: the console, the mock runner, the contract validator, the capture tool,
@@ -232,7 +238,7 @@ Plus MDK's own smoke harness, which is the most independent check here — MDK's
 ```bash
 # MDK_WORKER_BASE must be absolute: the harness resolves it relative to its own location
 MDK_WORKER_BASE="$(cd ../mdk/backend/core/mdk-worker && pwd)" \
-  node ../mdk/packages/mdk-skill/src/skills/mdk-worker-plugin/scripts/worker-smoke.mjs .
+  node ../mdk/packages/mdk-skill/src/skills/mdk-worker/scripts/worker-smoke.mjs .
 ```
 
 ### Or run every layer from the console
@@ -336,7 +342,8 @@ and why that matters.
 
 It runs a **local `hyperdht` testnet** by default and points all three tiers at it. HRPC is key-addressed over a
 DHT even when every end is on one machine, and the public bootstrap made the first client call time out
-non-deterministically. `--public-dht` opts out.
+non-deterministically. `--public-dht` opts out. Matching MDK's own integration tests, every end announces
+`127.0.0.1`, so key-addressed dials stay on loopback.
 
 Three of the checks cannot be demonstrated any other way, because they are Kernel's behaviour and not ours:
 Kernel rejects an out-of-range parameter, a wrong-typed parameter, and an unknown command **before dispatch**,
@@ -344,21 +351,22 @@ using the `min`/`max` this contract declares. That is the second line of defence
 
 ### What this found about command results
 
-Kernel's command dispatch is asynchronous. `sendCommand` returns `{ commandId, status: 'QUEUED' }`, and on
-MDK v0.8.0 and v0.10.0 alike the terminal result is **not readable by a remote consumer**:
+Kernel's command dispatch is asynchronous. `sendCommand` still returns `{ commandId, status: 'QUEUED' }`, and
+as of MDK v0.15.0 the terminal result **is readable**:
 
-- Kernel deletes a command from memory *and* the WAL as soon as it reaches a terminal state, so the
-  `command.status` action answers only while the command is still in flight, and `ERR_COMMAND_NOT_FOUND`
-  afterwards.
-- The result leaves Kernel solely as an in-process `command:done` event, which an out-of-process consumer has
-  no way to subscribe to.
-- `createMdkClient` wraps no status method at all: `client.getCommandStatus(...)` throws
-  `ERR_MDK_CLIENT_NO_SUCH_METHOD`.
+- A finished command is retained for a retention window (`resultTtlMs`, default one day) and then pruned, so
+  the `command.status` action serves the terminal record instead of answering `ERR_COMMAND_NOT_FOUND`
+  immediately on settlement.
+- `createMdkClient` wraps `getCommandStatus` and `getCommandStatusBatch` (the full record — status, result,
+  error, verification, timestamps; the batch form adds counts and `settled`).
+- The in-process `command:done` event still exists (the e2e uses it), but it is no longer the only route to a
+  result.
 
-So a consumer learns that a command was *accepted*, never that it *worked*. This is why every command in this
-contract names a **`confirmWith`** channel: on this version of MDK, reading that channel is the only
-confirmation path a consumer has. The end-to-end script asserts this explicitly rather than working around it,
-so the check will fail — loudly and in the right place — if a later MDK makes results readable.
+A `SUCCESS` result still means the firmware *accepted* the write, not that the device has acted. This is why
+every command in this contract names a **`confirmWith`** channel: reading that channel remains how a consumer
+confirms the **effect** of a write. The end-to-end script asserts that a finished command's result is readable
+through the client SDK; the old check asserted the opposite and was designed to fail loudly when a later MDK
+made results readable.
 
 ## Safety
 

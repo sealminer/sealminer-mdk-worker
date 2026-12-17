@@ -1,4 +1,5 @@
 {
+  "contractVersion": "1",
   "metadata": {
     "provider": "bitdeer",
     "deviceFamily": "miner",
@@ -56,42 +57,39 @@
       },
       {
         "name": "efficiency",
-        "unit": "W/TH",
+        "unit": "J/TH",
         "type": "number",
         "handler": "src/telemetry/efficiency.js",
-        "description": "Power efficiency as reported by the firmware (stats W/T(Avg)), already in W/TH. Rises when hashrate falls at constant power, so a climbing value with steady power indicates degradation."
+        "description": "Power efficiency as reported by the firmware (stats W/T(Avg)), already in J/TH (the v1 vocabulary's name for the firmware's W/T field). Rises when hashrate falls at constant power, so a climbing value with steady power indicates degradation."
       },
       {
         "name": "temperature",
-        "unit": "C",
+        "unit": "°C",
         "type": "number",
         "handler": "src/telemetry/temperature.js",
         "description": "Control temperature the firmware regulates against, from stats Temp. Exceeding Target Ctrl Temp (see psu_info and hashboards for detail) by more than 5C requires intervention. Per-board temperatures are in the hashboards channel."
       },
       {
         "name": "fan_speed",
-        "unit": "RPM",
+        "unit": "rpm",
         "type": "number",
         "handler": "src/telemetry/fan-speed.js",
         "description": "Highest fan speed across all fans. A value of 0 while status is running is a mechanical failure, not a configuration issue. Per-fan speeds and PWM are in the fans channel. The firmware does not label intake vs exhaust, so no directional channels are published."
       },
       {
         "name": "power_mode",
-        "unit": "",
         "type": "string",
         "handler": "src/telemetry/power-mode.js",
         "description": "Active mining mode as a canonical token: low_power, normal, high_performance, ultra_low_power, custom or smartboost. Null on firmware that reports this field as an integer, because the integer encoding is undocumented and is not guessed."
       },
       {
         "name": "status",
-        "unit": "",
         "type": "string",
         "handler": "src/telemetry/status.js",
         "description": "Power-manager state as a canonical token: idle, initializing, running, resuming, resume_failed, suspended, suspending or suspend_failed. Only running means the miner is hashing. suspended is an operator-requested state, not a fault. Null on firmware that reports this field as an integer."
       },
       {
         "name": "tune_status",
-        "unit": "",
         "type": "string",
         "handler": "src/telemetry/tune-status.js",
         "description": "Frequency tuning stage: tuning_idle, coarse_tuning, coarse_tuning_done, fine_tuning or fine_tuning_done. While coarse_tuning or fine_tuning, reduced hashrate is expected and no corrective action should be taken for up to 15 minutes."
@@ -105,14 +103,14 @@
       },
       {
         "name": "accepted_shares",
-        "unit": "",
+        "unit": "count",
         "type": "number",
         "handler": "src/telemetry/accepted-shares.js",
         "description": "Accepted shares since bdminer started, from summary Accepted. Resets on restartMiner as well as on reboot, so treat it as a counter with restarts, not a lifetime total."
       },
       {
         "name": "rejected_shares",
-        "unit": "",
+        "unit": "count",
         "type": "number",
         "handler": "src/telemetry/rejected-shares.js",
         "description": "Rejected shares since bdminer started, from summary Rejected. Interpret together with accepted_shares; use reject_rate for a normalized figure."
@@ -126,91 +124,78 @@
       },
       {
         "name": "pool_url",
-        "unit": "",
         "type": "string",
         "handler": "src/telemetry/pool-url.js",
         "description": "URL of the pool the miner is actually mining to: the stratum-active pool, otherwise the highest-priority alive pool. Null when no pool is alive, which is a real alarm rather than missing data."
       },
       {
         "name": "pools",
-        "unit": "",
         "type": "array",
         "handler": "src/telemetry/pools.js",
         "description": "Configured pools with status, priority, stratum state and share counters. Worker names are included because operators need them to tell accounts apart; no password field is ever mapped."
       },
       {
         "name": "hashboards",
-        "unit": "",
         "type": "array",
         "handler": "src/telemetry/hashboards.js",
         "description": "Per-board serial, online flag, chip counts, bad-chip ratio, frequency, temperature, hashrate and performance ratio. Null when the stats reply was truncated (see snap.truncated) — a short array would understate how many boards the miner has, so none is returned instead."
       },
       {
         "name": "fans",
-        "unit": "",
         "type": "array",
         "handler": "src/telemetry/fans.js",
         "description": "Per-fan index, PWM duty and speed in RPM. Fan count comes from the firmware's own Fan Count field. The firmware does not identify intake vs exhaust positions."
       },
       {
         "name": "psu_info",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/psu-info.js",
         "description": "Power supply identity, firmware, input/output voltage and current, input/output power, fan speed, ambient and hot-spot temperature, efficiency, and the raw error word as errorWord. A non-zero errorWord is a hardware fault. The field is deliberately not called error: the runtime signals a failed telemetry channel with an error key, and a healthy PSU must not look like a broken channel."
       },
       {
         "name": "chip_health",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/chip-health.js",
         "description": "Whole-miner chip count, bad chip count and derived ratio, plus the firmware's Error Chip string. Per-board detail is null when the stats reply was truncated, while the whole-miner counts stay valid. A rising bad-chip count between reboots indicates real degradation; a stable one is a manufacturing baseline."
       },
       {
         "name": "device_info",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/device-info.js",
         "description": "Miner identity: model, resolved series, ASIC, MAC, control board and control board serial. The series is taken from the device config when the site declares one, otherwise inferred from the model string; seriesResolved reports which."
       },
       {
         "name": "firmware_info",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/firmware-info.js",
         "description": "Firmware build, bdminer software version, API version, BIN version/number and liquid-cooling flag. The firmware build is what gates several commands, so it is the first thing to check when a write is refused."
       },
       {
         "name": "errors",
-        "unit": "",
         "type": "array",
         "handler": "src/telemetry/errors.js",
         "description": "Active fault and warning codes aggregated from the firmware's Error Code, Error Chip, PSU Error, per-board online/low-hash flags and stratum state. An empty array means nothing was reported. Entries carry a severity of alert, warn or info; info entries such as tuning or suspended are states, not faults."
       },
       {
         "name": "capabilities",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/capabilities.js",
         "description": "What this specific device accepts: resolved series and firmware, the mining modes its firmware allows, and per-command supported/reason/fallback. Read this before offering or dispatching a command — the A2/A3/A4 mode sets differ and several operations are firmware-gated. When a write takes effect is NOT reported per device: every write names the channel that confirms it, and the miner decides the timing. A UI should disable unsupported controls rather than let a call fail. Also reports where each verdict came from: commands[name].source is \"discovered\" when the miner's own ascset subcommand list was read and \"table\" when it fell back to the built-in firmware table, with capabilitySource summarising which was used overall. firmwareNewerThanKnown flags a build newer than newestKnownFirmware — nothing is refused on that basis, but treat the capability view as possibly incomplete."
       },
       {
         "name": "health",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/health.js",
         "description": "Overrides the runtime's built-in health channel. Reports OK, DEGRADED or OFFLINE with the alert list that justified it. Tuning and suspended miners stay OK: they are expected states, and treating them as faults is the most common source of false alarms in a mining fleet."
       },
       {
         "name": "snap",
-        "unit": "",
         "type": "object",
         "handler": "src/telemetry/snap.js",
         "description": "Full structured snapshot (stats, summary, pools, version, config) plus freshness metadata: ts, cached, ageMs, truncated and boardsComplete. Because the runtime pulls every channel on a fixed cadence, device reads are briefly cached and shared; ageMs tells you how stale this view is."
       },
       {
         "name": "history",
-        "unit": "",
         "type": "array",
         "handler": "src/telemetry/history.js",
         "description": "Recent telemetry samples held by the worker itself, newest first, each { ts, hashrateThs, powerW, temperatureC, powerMode, pmState, health, firmware }. Served from the worker's own SQLite store, not from the miner, so it answers even while the device is unreachable. Accepts { limit } — default 10, capped at 500. The firmware string is recorded with every sample, so a fleet that took an upgrade under a running worker can be found from the store rather than noticed by accident. Sampling is driven by the runtime's own telemetry cadence, so resolution equals that interval and history begins when this worker started, not when the miner did. Durable only when the device config sets dbPath; without it the store is in-memory and resets with the process."

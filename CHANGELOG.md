@@ -17,6 +17,10 @@ value and writes it back must not start failing.
 
 ### Added
 
+- **A fail-closed integration test.** `start()` without `allowedKeys` now
+  rejects with `ERR_WORKER_ALLOWED_KEYS_REQUIRED`, pinned by a test so the
+  v0.15.0 fail-closed contract cannot regress silently.
+
 - **`warn.fields_unreadable` — a stats key that stopped arriving is now
   reported instead of left as a silent null.** Nine device-level fields that
   all six measured products send, on every firmware from 2026040101 to
@@ -42,6 +46,14 @@ value and writes it back must not start failing.
   already covers.
 
 ### Fixed
+
+- **The contract now conforms to MDK schema v1.** `mdk-contract.json` gains
+  the root `contractVersion: "1"` and uses the closed unit vocabulary:
+  `W/TH` → `J/TH` and `C` → `°C`, `RPM` → `rpm`, share counters → `count`,
+  and the empty `unit` is dropped from the 16 non-numeric channels.
+  `npm run validate:contract` goes from 22 errors to clean. Because
+  `mdk-contract.json` is part of the API, these unit *strings* change; the
+  numbers are identical (`J/TH` is the v1 name for watts per TH/s).
 
 - `info.liquid_cooled` rendered an unreadable temperature as `temp nullC`.
   Surfaced by the warning above while testing it.
@@ -69,6 +81,25 @@ value and writes it back must not start failing.
   when the declaration is changed and the text is left behind.
 
 ### Changed
+
+- **Requires MDK v0.15.0.** This supersedes the v0.10.0 verification entry:
+  older schemas reject the new root `contractVersion` key. The runtime's
+  caller allowlist is now fail-closed, so every in-repo `start()` site passes
+  keys — the e2e passes the Kernel's real client key; tests and scripts pass
+  a key nobody holds, since in-process `handleRequest` never consults the
+  allowlist. The e2e consumer now needs a pinned keypair, `kernel.allowKey`
+  and an RBAC token via MDK's own `grantTestAdmin`; command results are
+  readable through the client SDK (the e2e check flipped and the README was
+  rewritten accordingly); and e2e `dhtHost` is loopback, matching MDK's own
+  integration tests. CI pins `MDK_REF: v0.15.0`, adds the `mdk` and `client`
+  prefix installs, and fixes the smoke-harness path (also fixed in
+  `dev-console.js` and `smoke.config.js`). CI actions are pinned to
+  full-length commit SHAs, which the `sealminer` organization's
+  allowed-actions policy requires: a workflow naming a tag fails at startup
+  with no job created, which is why no run of this workflow has ever
+  produced one. The README's "not published to
+  npm" claim is corrected: the package is published; the checkout remains how
+  the suites resolve the monorepo.
 
 - **When a write takes effect is no longer reported per device.**
   `capabilities.settingsApplyImmediately` is gone, and every mining-setting
@@ -158,27 +189,6 @@ value and writes it back must not start failing.
   it had to be filled before the repository went public. It is now
   wei.zhou@bitdeer.com, and the note is gone with it. This is the only route
   by which a defect in this package can be reported privately.
-
-- **Verified against MDK v0.10.0 as well as v0.8.0.** Nothing in this package
-  needed changing: lint, the contract against MDK's published schema, 195 unit
-  and 21 integration tests, the 13-check Kernel chain and MDK's own 61-check
-  smoke harness all pass on both. Between those releases `mdk-worker` and
-  `kernel` changed no code at all, and `client/index.js` only gained a `code`
-  property on the errors it rejects with.
-
-  Two things that follow from measuring rather than assuming. The finding
-  about command results — Kernel dropping a terminal command, and
-  `createMdkClient` carrying no status method — reproduces identically on
-  v0.10.0, so README, this file and the e2e check now name both versions
-  instead of one. And v0.10.0 removed the duplicate copy of
-  `mdk-contract.schema.json` under `packages/mdk-skill/`, leaving the
-  `backend/core/mdk-worker` one; `npm run validate:contract` checks whichever
-  paths exist, so it reports `schema mdk-worker: valid` with no warning on
-  0.10.0 and still checks both on 0.8.0. The comment that described the two
-  copies as permanent is corrected.
-
-  `README.md` now states the verified versions where it states the Node one,
-  since "any recent tag" told a reviewer nothing about what was actually run.
 
 - **README's test counts were two suites behind.** The table a reviewer reads
   to decide what this package is said 183 unit tests and 879 asserts against
