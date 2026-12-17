@@ -1,0 +1,216 @@
+name: MDK upgrade check
+
+# MDK is upstream, not a dependency: nothing here installs it, but its
+# contract and runtime decide what this Worker must support, and both have
+# broken inside a minor release. Dependabot cannot see MDK_REF, which is how
+# this repo sat on v0.8.0 while upstream reached v0.15.0.
+#
+# Weekly: bump the pin on a branch and run every suite against the new MDK.
+#   pass -> open a PR     fail -> open an issue     current -> do nothing
+# Never merges; never edits anything but the pin.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Mon 06:00 UTC = 14:00 Asia/Singapore
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'MDK tag to try (default: upstream latest release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: mdk-upgrade
+
+jobs:
+  attempt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # SHA-pinned: the sealminer org policy refuses workflows naming a tag.
+      # Keep these in step with test.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: sealminer-mdk-worker
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sealminer-mdk-worker/package-lock.json
+
+      - name: Plan
+        id: plan
+        working-directory: sealminer-mdk-worker
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          current=$(sed -n 's/^[[:space:]]*MDK_REF:[[:space:]]*\([^[:space:]#]*\).*/\1/p' \
+            .github/workflows/test.yml | head -1)
+          [ -n "$current" ] || { echo "::error::MDK_REF not found in test.yml"; exit 1; }
+
+          # releases/latest skips prereleases. An API failure must not invent
+          # an upgrade, so a blank is fatal rather than ignored.
+          target="${INPUT_TARGET:-$(gh api repos/tetherto/mdk/releases/latest --jq .tag_name)}"
+          [ -n "$target" ] && [ "$target" != null ] || { echo "::error::no MDK target"; exit 1; }
+
+          proceed=true
+          if [ "$current" = "$target" ]; then
+            proceed=false; echo "Pin is $current, the latest. Nothing to do."
+          elif git ls-remote --exit-code --heads origin "mdk-$target" >/dev/null 2>&1; then
+            proceed=false; echo "Branch mdk-$target exists; already attempted."
+          else
+            echo "::notice::attempting MDK $current -> $target"
+          fi
+
+          {
+            echo "current=$current"; echo "target=$target"
+            echo "branch=mdk-$target"; echo "proceed=$proceed"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.plan.outputs.proceed == 'true'
+        with:
+          repository: tetherto/mdk
+          ref: ${{ steps.plan.outputs.target }}
+          path: mdk
+
+      - name: Bump pin and install
+        if: steps.plan.outputs.proceed == 'true'
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          set -euo pipefail
+          cd sealminer-mdk-worker
+          sed "s|^\([[:space:]]*MDK_REF:[[:space:]]*\).*|\1$TARGET|" \
+            .github/workflows/test.yml > /tmp/t && mv /tmp/t .github/workflows/test.yml
+          git diff --stat   # one line, deliberately: README/CHANGELOG are the reviewer's
+          cd ..
+          # Four packages: mdk and client are what the Kernel chain needs.
+          for p in mdk-worker kernel mdk client; do npm install --prefix "mdk/backend/core/$p"; done
+          npm ci --prefix sealminer-mdk-worker
+
+      - name: Run suites
+        if: steps.plan.outputs.proceed == 'true'
+        id: suites
+        working-directory: sealminer-mdk-worker
+        env:
+          MDK_REPO: ../mdk
+        run: |
+          # No `set -e`: every suite runs, so the report shows all damage.
+          mkdir -p /tmp/suites; failed=''
+
+          run_suite () {
+            name="$1"; shift
+            echo "::group::$name"
+            if "$@" > "/tmp/suites/$name.log" 2>&1; then
+              echo pass > "/tmp/suites/$name.status"; echo "PASS $name"; tail -5 "/tmp/suites/$name.log"
+            else
+              echo fail > "/tmp/suites/$name.status"; echo "FAIL $name"; tail -30 "/tmp/suites/$name.log"
+              [ -z "$failed" ] && failed="$name"
+            fi
+            echo "::endgroup::"
+          }
+
+          run_suite lint              npm run lint
+          run_suite validate-contract npm run validate:contract
+          run_suite unit              npm run test:unit
+          run_suite integration       npm run test:integration
+          run_suite e2e               npm run test:e2e
+          run_suite smoke env MDK_WORKER_BASE="$(cd ../mdk/backend/core/mdk-worker && pwd)" \
+            node ../mdk/packages/mdk-skill/src/skills/mdk-worker/scripts/worker-smoke.mjs .
+
+          # Status decides the mark; lint says nothing when happy.
+          : > /tmp/summary.md
+          for s in lint validate-contract unit integration e2e smoke; do
+            st=$(cat "/tmp/suites/$s.status" 2>/dev/null || echo skip)
+            detail=$(grep -hE 'tests = |checks passed|SMOKE (PASS|FAIL)|contract (OK|INVALID)' \
+              "/tmp/suites/$s.log" 2>/dev/null | tail -1 || true)
+            case "$st" in pass) m=PASS ;; fail) m=FAIL ;; *) m='not run' ;; esac
+            echo "| \`$s\` | $m | ${detail:-—} |" >> /tmp/summary.md
+          done
+
+          if [ -n "$failed" ]; then
+            { echo "green=false"; echo "first_failure=$failed"; } >> "$GITHUB_OUTPUT"
+            echo "::warning::$failed fails against the new MDK"
+          else
+            echo "green=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open PR (suites pass)
+        if: steps.plan.outputs.proceed == 'true' && steps.suites.outputs.green == 'true'
+        working-directory: sealminer-mdk-worker
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT: ${{ steps.plan.outputs.current }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b "$BRANCH"
+          git commit -am "ci: test against MDK $TARGET"
+          git push origin "$BRANCH"
+
+          {
+            echo "\`MDK_REF\` **$CURRENT -> $TARGET**. Every suite passes with no other change."
+            echo; echo "| suite | | detail |"; echo "| --- | --- | --- |"; cat /tmp/summary.md; echo
+            echo "### Before merging"
+            echo "- [ ] Read MDK's CHANGELOG for $CURRENT..$TARGET, especially **Breaking changes**. Green means nothing we test for broke — not that nothing changed."
+            echo "- [ ] Update \`README.md\` wording and add a \`CHANGELOG.md\` entry; this bot touches only the pin."
+            echo "- [ ] The MDK Store listing pins an exact SHA. Merging changes it — tell Tether, or ask them to track \`main\`."
+            echo
+            echo "> **Checks will not start by themselves.** A PR opened with \`GITHUB_TOKEN\` cannot trigger the Test workflow. The suites above ran in this job against \`$TARGET\`; to get the check here, close and reopen the PR or push an empty commit."
+            echo; echo "Opened by \`.github/workflows/mdk-upgrade.yml\`."
+          } > /tmp/body.md
+
+          gh pr create --title "ci: test against MDK $TARGET" --head "$BRANCH" --body-file /tmp/body.md
+
+      - name: Open issue (suites fail)
+        if: steps.plan.outputs.proceed == 'true' && steps.suites.outputs.green == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT: ${{ steps.plan.outputs.current }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          FIRST: ${{ steps.suites.outputs.first_failure }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="MDK $TARGET needs work: $FIRST fails"
+
+          # One issue per target version, not one per week.
+          dup=$(gh issue list --state open --label mdk-upgrade --search "\"$title\" in:title" \
+            --json number,title --jq "[.[] | select(.title == \"$title\")] | .[0].number // empty")
+          [ -z "$dup" ] || { echo "Already tracked in #$dup."; exit 0; }
+
+          gh label create mdk-upgrade --description "An MDK upgrade needs a person" \
+            --color D93F0B 2>/dev/null || true
+
+          {
+            echo "Bumping \`MDK_REF\` **$CURRENT -> $TARGET** fails. First suite to break: **\`$FIRST\`**."
+            echo; echo "| suite | | detail |"; echo "| --- | --- | --- |"; cat /tmp/summary.md; echo
+            echo "### \`$FIRST\` output"; echo '```text'; tail -60 "/tmp/suites/$FIRST.log"; echo '```'
+            echo; echo "[Full logs]($RUN_URL)"
+            echo
+            echo "\`validate-contract\` = schema moved · \`integration\` = runtime API moved · \`e2e\` = Kernel/HRPC/RBAC moved · \`smoke\` = MDK's own harness, the least arguable."
+            echo
+            echo "Reproduce:"; echo '```bash'
+            echo "git -C ../mdk checkout $TARGET"
+            echo 'for p in mdk-worker kernel mdk client; do npm install --prefix ../mdk/backend/core/$p; done'
+            echo "MDK_REPO=../mdk npm run test:unit   # and the rest"
+            echo '```'
+            echo
+            echo "No branch was pushed. When upstream behaviour genuinely flips, change the assertion and say why — do not relax it."
+            echo; echo "Opened by \`.github/workflows/mdk-upgrade.yml\`."
+          } > /tmp/body.md
+
+          gh issue create --title "$title" --label mdk-upgrade --body-file /tmp/body.md
