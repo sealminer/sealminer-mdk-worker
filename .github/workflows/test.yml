@@ -23,19 +23,24 @@ jobs:
     # on a developer's machine too rather than only in CI.
 
     steps:
+      # Actions are pinned to full-length commit SHAs, not tags: the sealminer
+      # organization's allowed-actions policy requires it, and a run whose
+      # workflow names a tag fails at startup with no job ever created. The
+      # trailing comment is the tag that SHA carried when it was pinned —
+      # update both together.
       - name: Check out Worker
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: sealminer-mdk-worker
 
       - name: Check out MDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: tetherto/mdk
           ref: ${{ env.MDK_REF }}
           path: mdk
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm

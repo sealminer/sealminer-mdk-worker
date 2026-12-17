@@ -93,7 +93,11 @@ value and writes it back must not start failing.
   rewritten accordingly); and e2e `dhtHost` is loopback, matching MDK's own
   integration tests. CI pins `MDK_REF: v0.15.0`, adds the `mdk` and `client`
   prefix installs, and fixes the smoke-harness path (also fixed in
-  `dev-console.js` and `smoke.config.js`). The README's "not published to
+  `dev-console.js` and `smoke.config.js`). CI actions are pinned to
+  full-length commit SHAs, which the `sealminer` organization's
+  allowed-actions policy requires: a workflow naming a tag fails at startup
+  with no job created, which is why no run of this workflow has ever
+  produced one. The README's "not published to
   npm" claim is corrected: the package is published; the checkout remains how
   the suites resolve the monorepo.
 
