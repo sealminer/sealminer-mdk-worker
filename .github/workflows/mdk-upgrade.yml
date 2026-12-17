@@ -153,6 +153,7 @@ jobs:
           CURRENT: ${{ steps.plan.outputs.current }}
           TARGET: ${{ steps.plan.outputs.target }}
           BRANCH: ${{ steps.plan.outputs.branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -173,7 +174,8 @@ jobs:
             echo; echo "Opened by \`.github/workflows/mdk-upgrade.yml\`."
           } > /tmp/body.md
 
-          gh pr create --title "ci: test against MDK $TARGET" --head "$BRANCH" --body-file /tmp/body.md
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
+            --title "ci: test against MDK $TARGET" --head "$BRANCH" --body-file /tmp/body.md
 
       - name: Open issue (suites fail)
         if: steps.plan.outputs.proceed == 'true' && steps.suites.outputs.green == 'false'
@@ -188,12 +190,13 @@ jobs:
           title="MDK $TARGET needs work: $FIRST fails"
 
           # One issue per target version, not one per week.
-          dup=$(gh issue list --state open --label mdk-upgrade --search "\"$title\" in:title" \
+          dup=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label mdk-upgrade \
+            --search "\"$title\" in:title" \
             --json number,title --jq "[.[] | select(.title == \"$title\")] | .[0].number // empty")
           [ -z "$dup" ] || { echo "Already tracked in #$dup."; exit 0; }
 
-          gh label create mdk-upgrade --description "An MDK upgrade needs a person" \
-            --color D93F0B 2>/dev/null || true
+          gh label create mdk-upgrade --repo "$GITHUB_REPOSITORY" \
+            --description "An MDK upgrade needs a person" --color D93F0B 2>/dev/null || true
 
           {
             echo "Bumping \`MDK_REF\` **$CURRENT -> $TARGET** fails. First suite to break: **\`$FIRST\`**."
@@ -213,4 +216,4 @@ jobs:
             echo; echo "Opened by \`.github/workflows/mdk-upgrade.yml\`."
           } > /tmp/body.md
 
-          gh issue create --title "$title" --label mdk-upgrade --body-file /tmp/body.md
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label mdk-upgrade --body-file /tmp/body.md
