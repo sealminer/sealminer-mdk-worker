@@ -96,7 +96,7 @@ const PHOTO_DIR = path.join(WORKER_DIR, 'assets', 'miners')
 // command string, no arguments, no shell. Adding a suite means editing this
 // array, which is the point: a dev console that can run what a caller names
 // is a remote shell with a nicer font.
-const SMOKE_HARNESS = 'packages/mdk-skill/src/skills/mdk-worker-plugin/scripts/worker-smoke.mjs'
+const SMOKE_HARNESS = 'packages/mdk-skill/src/skills/mdk-worker/scripts/worker-smoke.mjs'
 
 // Resolve a dev dependency's executable from its own package.json rather than
 // hardcoding a path inside node_modules — brittle's entry is bin/node.js and
@@ -459,7 +459,11 @@ const main = async () => {
   }
   await refreshReachability()
 
-  const runtime = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-dev-console', devices: specs })
+  // The console drives this runtime in-process (handleRequest), so the
+  // allowlist holds a key nobody holds: v0.15.0 refuses start() with an
+  // empty one, and allowAll would open the device to any DHT peer that
+  // learns its key.
+  const runtime = new WorkerRuntimeV2(WORKER_DIR, { workerId: 'sealminer-dev-console', devices: specs, allowedKeys: [require('node:crypto').randomBytes(32).toString('hex')] })
   await runtime.start()
 
   const envelope = (action, deviceId, payload) => {
@@ -1014,10 +1018,10 @@ const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) =>
 const TILES = [
   ['hashrate_rt', 'TH/s', 'hashrate'],
   ['power', 'W', 'power'],
-  ['temperature', 'C', 'temp'],
-  ['efficiency', 'W/TH', 'efficiency'],
+  ['temperature', '°C', 'temp'],
+  ['efficiency', 'J/TH', 'efficiency'],
   ['hashrate_pr', '%', 'perf ratio'],
-  ['fan_speed', 'RPM', 'fan max'],
+  ['fan_speed', 'rpm', 'fan max'],
   ['power_mode', '', 'mode'],
   ['status', '', 'state'],
   ['tune_status', '', 'tuning']

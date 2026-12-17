@@ -66,9 +66,14 @@ const main = async () => {
   const config = { address, series: flag('series', undefined) }
   if (flag('port')) config.port = Number(flag('port'))
 
+  // These probes run against real miners with the RPC server on a public DHT:
+  // the runtime is driven in-process (handleRequest), so the allowlist holds a
+  // key nobody holds — v0.15.0 refuses start() with an empty one, and allowAll
+  // would leave the miner open to any DHT peer that learns its key.
   const runtime = new WorkerRuntimeV2(WORKER_DIR, {
     workerId: 'sealminer-reject-probe',
-    devices: [{ deviceId: DEVICE_ID, config }]
+    devices: [{ deviceId: DEVICE_ID, config }],
+    allowedKeys: [require('node:crypto').randomBytes(32).toString('hex')]
   })
   await runtime.start()
 

@@ -3,7 +3,7 @@
 const { createServer } = require('./mock/server')
 
 // Glue for MDK's worker-smoke harness:
-//   node <mdk>/packages/mdk-skill/src/skills/mdk-worker-plugin/scripts/worker-smoke.mjs .
+//   node <mdk>/packages/mdk-skill/src/skills/mdk-worker/scripts/worker-smoke.mjs .
 //
 // Boots the bundled mock, hands the harness this device's connection opts and
 // one sample parameter set per command it should execute.

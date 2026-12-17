@@ -33,6 +33,7 @@
 //   - Kernel serves the published contract it cached at capability time
 //   - Kernel rejects an out-of-range and a wrong-typed parameter itself
 //   - a refusal from this worker's guard travels back up through Kernel
+//   - a finished command's result is readable through the client SDK
 //   - Kernel's own scheduled telemetry pulls run against the live device
 //
 // Reads are safe on a producing miner. --write additionally sends
@@ -84,11 +85,22 @@ const { WorkerRuntimeV2 } = load('backend/core/mdk-worker', 'npm install --prefi
 const { getKernel, waitForDiscovery, shutdown } = load('backend/core/mdk', 'npm install --prefix <mdk>/backend/core/mdk')
 const { createMdkClient } = load('backend/core/client', 'npm install --prefix <mdk>/backend/core/client')
 const { HRPCClient } = load('backend/core/client/lib/hrpc-client', 'npm install --prefix <mdk>/backend/core/client')
-const { build } = load('backend/core/kernel/lib/protocol/envelope')
-const { ACTIONS, MESSAGE_TYPES } = load('backend/core/kernel/lib/protocol/actions')
-const createTestnet = has('public-dht')
-  ? null
-  : load('backend/core/mdk-worker/node_modules/hyperdht/testnet', 'hyperdht ships with mdk-worker')
+
+const MDK_WORKER_DIR = path.join(MDK_REPO, 'backend/core/mdk-worker')
+// hyperdht ships as a dependency of mdk-worker; npm may place it in the
+// package's own node_modules or the checkout root, so resolve it the way
+// Node does from the package rather than hardcoding a layout.
+const resolveMdkDep = (name) => {
+  try {
+    return require(require.resolve(name, { paths: [MDK_WORKER_DIR] }))
+  } catch (err) {
+    console.error(`Could not load ${name} from mdk-worker's dependency tree`)
+    console.error('  npm install --prefix <mdk>/backend/core/mdk-worker')
+    process.exit(1)
+  }
+}
+const DHT = resolveMdkDep('hyperdht')
+const createTestnet = has('public-dht') ? null : resolveMdkDep('hyperdht/testnet')
 
 // The mock is calibrated to the real A2 this was developed against, firmware
 // included, so both modes assert the same things: on 2026040101 `resume` is
@@ -96,6 +108,7 @@ const createTestnet = has('public-dht')
 const MOCK_FIRMWARE = '2026040101'
 
 const WORKER_DIR = path.resolve(__dirname, '../..')
+const LOOPBACK = '127.0.0.1'
 const WORKER_ID = 'sealminer-e2e'
 const DEVICE_ID = useMock ? 'sealminer-mock-0' : `sealminer-${address.replaceAll('.', '-')}`
 const ROOT = path.join(os.tmpdir(), `sealminer-e2e-${process.pid}`)
@@ -154,13 +167,15 @@ const main = async () => {
       root: ROOT,
       storeDir: path.join(ROOT, 'kernel-db'),
       discovery: { mode: 'local' },
-      ...(bootstrap ? { hrpc: { bootstrap } } : {})
+      ...(bootstrap ? { hrpc: { bootstrap, dhtHost: LOOPBACK } } : { hrpc: { dhtHost: LOOPBACK } })
     })
 
     // --- worker host -------------------------------------------------------
     runtime = new WorkerRuntimeV2(WORKER_DIR, {
       workerId: WORKER_ID,
       storeDir: path.join(ROOT, 'worker-store'),
+      allowedKeys: [kernel.getClientPublicKey()],
+      dhtHost: LOOPBACK,
       devices: [{ deviceId: DEVICE_ID, config }],
       ...(bootstrap ? { bootstrap } : {})
     })
@@ -181,31 +196,28 @@ const main = async () => {
     // --- consumer-side client ---------------------------------------------
     // Kernel's command dispatch is asynchronous: sendCommand returns
     // { commandId, status: 'QUEUED' } and the terminal result is served by the
-    // `command.status` action. createMdkClient wraps no method for it, so
-    // reading a command's outcome means building the envelope and using the
-    // transport — which is what a Gateway plugin has to do too. The client
-    // takes an injected transport, so both ride one connection to Kernel.
+    // `command.status` action. createMdkClient wraps both status methods
+    // (getCommandStatus and getCommandStatusBatch); the client takes an
+    // injected transport, so the client and the raw status transport ride one
+    // connection to Kernel.
+    const { grantTestAdmin } = load('backend/core/kernel/lib/testing', 'kernel testing helper')
+    const consumerKeyPair = DHT.keyPair()
+    kernel.allowKey(consumerKeyPair.publicKey)
+    const credential = await grantTestAdmin(kernel)
     statusTransport = new HRPCClient({
       key: kernel.getPublicKey(),
+      keyPair: consumerKeyPair, // pinned identity the Kernel admits
+      dhtHost: LOOPBACK,
       ...(bootstrap ? { bootstrap } : {})
     })
-    client = createMdkClient({}, { transport: statusTransport })
+    client = createMdkClient({ kernelCredential: credential }, { transport: statusTransport })
     await client.connect()
 
-    const commandStatus = (commandId) => statusTransport.request(build({
-      action: ACTIONS.COMMAND_STATUS,
-      type: MESSAGE_TYPES.REQUEST,
-      sender: 'gateway',
-      deviceId: null,
-      payload: { commandId }
-    }))
-
-    // Kernel DELETES a command's entry from memory and the WAL the moment it
-    // reaches a terminal state (command-state-machine, _settle), so
-    // command.status only answers while the command is still in flight and
-    // ERR_COMMAND_NOT_FOUND afterwards. The terminal result leaves Kernel only
-    // as an in-process 'command:done' event. That is how MDK's own integration
-    // tests read a result, and it is the only way to read one here.
+    // Kernel keeps a terminal command for a retention window (resultTtlMs,
+    // default one day) and then prunes it, so command.status serves the
+    // finished result instead of deleting it on settlement. The in-process
+    // 'command:done' event still exists and is what MDK's own integration
+    // tests use; the status methods are now the consumer-facing route.
     const onDone = (commandId, ms = CALL_MS) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         kernel.stateMachine.off('command:done', handler)
@@ -319,19 +331,15 @@ const main = async () => {
 
     {
       const set = check(
-        'A finished command\'s result is unreadable through Kernel\'s own status action',
-        'This describes Kernel rather than this worker, as measured on MDK v0.8.0 and v0.10.0: Kernel deletes a command from memory and the WAL on reaching a terminal state, so command.status answers only while it is in flight. The result leaves Kernel solely as an in-process event an out-of-process consumer cannot subscribe to, and createMdkClient wraps no status method. A remote consumer therefore cannot learn whether a command succeeded — which is why every write in this contract names a confirmWith channel. A later MDK that makes results readable will fail this check, which is the intent.')
-      const res = await commandStatus(lastCommandId)
-      const body = res?.payload ?? res
-      let noMethod = null
-      try {
-        await client.getCommandStatus(lastCommandId)
-      } catch (err) {
-        noMethod = err.message
-      }
-      set(/ERR_COMMAND_NOT_FOUND/.test(JSON.stringify(body)) &&
-        /ERR_MDK_CLIENT_NO_SUCH_METHOD/.test(noMethod || ''),
-        `command.status -> ${body?.error}; client.getCommandStatus -> ${noMethod}`)
+        'A finished command\'s result is readable through the client SDK\'s status method',
+        'Kernel behaviour, measured on MDK v0.15.0: a terminal command is kept for a retention window and served by command.status, and createMdkClient wraps it as getCommandStatus and getCommandStatusBatch. A remote consumer can now learn a command\'s outcome — which the confirmWith channels still complement, because a SUCCESS result means the firmware accepted the write, not that the device has acted.')
+      const one = await client.getCommandStatus(lastCommandId)
+      const batch = await client.getCommandStatusBatch([lastCommandId])
+      set(one.commandId === lastCommandId && one.status === 'FAILED' &&
+        /ERR_COMMAND_NOT_SUPPORTED_ON_FIRMWARE/.test(one.error || '') &&
+        Array.isArray(batch.commands) && batch.commands.length === 1 &&
+        batch.counts && batch.counts.FAILED === 1 && batch.settled === true,
+        `getCommandStatus -> ${one.status}: ${(one.error || '').slice(0, 90)}; batch counts ${JSON.stringify(batch.counts)}`)
     }
 
     // --- an actual write, end to end --------------------------------------
